@@ -300,6 +300,24 @@ writing `zz-little-ci-scratch.conf` to bind the exact service to its fleet scrat
 directory. Provisioning also configures `needrestart` not to interrupt active
 `actions.runner.*` services during package maintenance.
 
+The same drop-in gives each runner service a restart policy. GitHub's generated
+unit has no `Restart=` and inherits systemd's `OOMPolicy=stop`, so a single
+out-of-memory kill of one job process stops the whole service and it stays down
+until someone starts it. The drop-in sets:
+
+- `OOMPolicy=continue`: an out-of-memory kill of a job's process fails that job
+  and leaves the runner service running.
+- `Restart=on-failure` with `RestartSec=30`: a service that fails on its own
+  comes back after thirty seconds. `systemctl stop` is never restarted.
+- `StartLimitIntervalSec=600` with `StartLimitBurst=5`: after five failed starts
+  in ten minutes systemd gives up, so a runner whose registration was removed
+  does not restart forever.
+
+This does not add memory. A job that needs more than the machine has still
+fails; the fleet now survives it. `doctor.sh` fails a runner whose drop-in lacks
+these lines. A fleet installed before this policy existed has a different
+drop-in, so it takes the drain, stop and reinstall steps below once.
+
 An unchanged drop-in is safe to reuse while its service is active. If an active
 service has a missing or different Little-CI drop-in, installation fails before
 overwriting it or restarting the service. Let the job drain, confirm GitHub no

@@ -183,7 +183,7 @@ for ((runner_number = 1; runner_number <= RUNNER_COUNT; runner_number++)); do
       echo "runner service drop-in must be a regular non-symlink file: $service_drop_in_file" >&2
       exit 1
     fi
-    desired_drop_in="$(printf "[Service]\nEnvironment=TMPDIR=%s\nEnvironment=TMP=%s\n" \
+    desired_drop_in="$(printf "[Unit]\nStartLimitIntervalSec=600\nStartLimitBurst=5\n[Service]\nEnvironment=TMPDIR=%s\nEnvironment=TMP=%s\nOOMPolicy=continue\nRestart=on-failure\nRestartSec=30\n" \
       "$scratch_dir" "$scratch_dir")"
     existing_drop_in=""
     drop_in_needs_write=1
@@ -195,7 +195,7 @@ for ((runner_number = 1; runner_number <= RUNNER_COUNT; runner_number++)); do
     fi
     if [ "$drop_in_needs_write" = 1 ]; then
       if systemctl is-active --quiet "$runner_service_name"; then
-        echo "runner service $runner_service_name is active and its scratch drop-in needs repair" >&2
+        echo "runner service $runner_service_name is active and its Little-CI drop-in needs repair" >&2
         echo "drain its job, stop the service, rerun install-runners-orb.sh, then verify it with doctor.sh" >&2
         exit 1
       fi
