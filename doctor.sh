@@ -172,6 +172,21 @@ VERIFY_SERVICE
       else
         fail "$runner_name service or scratch drop-in does not match its runner identity"
       fi
+      if orbctl run -m "$ORB_MACHINE" -u root bash -s -- "$runner_service" <<'VERIFY_RESTART_POLICY' >/dev/null 2>&1
+set -euo pipefail
+drop_in_file="/etc/systemd/system/${1}.d/zz-little-ci-scratch.conf"
+test -f "$drop_in_file"
+grep -Fqx -- "OOMPolicy=continue" "$drop_in_file"
+grep -Fqx -- "Restart=on-failure" "$drop_in_file"
+grep -Fqx -- "RestartSec=30" "$drop_in_file"
+grep -Fqx -- "StartLimitIntervalSec=600" "$drop_in_file"
+grep -Fqx -- "StartLimitBurst=5" "$drop_in_file"
+VERIFY_RESTART_POLICY
+      then
+        pass "$runner_name service restarts after a failure and survives an out-of-memory kill of a job process"
+      else
+        fail "$runner_name service has no restart policy; one out-of-memory kill stops it for good (drain, stop, rerun install-runners-orb.sh)"
+      fi
       if orbctl run -m "$ORB_MACHINE" -u root systemctl is-active --quiet "$runner_service" 2>/dev/null; then
         pass "$runner_name service is active ($runner_service)"
       else

@@ -208,7 +208,14 @@ case "${1:-}" in
       *" cat /etc/little-ci/identity "*) printf '%s\n' "${MOCK_ORB_IDENTITY:-}" ;;
       *" id -u "*) printf '%s\n' "${MOCK_GUEST_UID:-1000}" ;;
       *" uname -m "*) printf 'aarch64\n' ;;
+      *"/.service ") [ -z "${MOCK_RUNNER_SERVICE:-}" ] || printf '%s\n' "$MOCK_RUNNER_SERVICE" ;;
     esac
+    if [ -n "${MOCK_RESTART_POLICY_STATUS:-}" ] && [[ " $* " == *" -u root bash -s -- "* ]]; then
+      guest_script="$(cat)"
+      [ -z "${MOCK_ORBCTL_STDIN_LOG:-}" ] || printf '%s\n' "$guest_script" >> "$MOCK_ORBCTL_STDIN_LOG"
+      [[ "$guest_script" != *'grep -Fqx -- "OOMPolicy=continue"'* ]] || exit "$MOCK_RESTART_POLICY_STATUS"
+      exit "${MOCK_ORBCTL_STATUS:-0}"
+    fi
     if [ "${MOCK_EXECUTE_GUEST_APT_SOURCES:-0}" = 1 ] && [ "$#" -eq 7 ] && [[ " $* " == *" -u root bash -s "* ]]; then
       guest_script="$(cat)"
       [ -z "${MOCK_ORBCTL_STDIN_LOG:-}" ] || printf '%s\n' "$guest_script" >> "$MOCK_ORBCTL_STDIN_LOG"
@@ -274,10 +281,14 @@ case "${1:-}" in
   cat)
     case "${MOCK_DROP_IN_STATE:-missing}" in
       unchanged)
-        printf '[Service]\nEnvironment=TMPDIR=/scratch/%s/1\nEnvironment=TMP=/scratch/%s/1\n' \
+        printf '[Unit]\nStartLimitIntervalSec=600\nStartLimitBurst=5\n[Service]\nEnvironment=TMPDIR=/scratch/%s/1\nEnvironment=TMP=/scratch/%s/1\nOOMPolicy=continue\nRestart=on-failure\nRestartSec=30\n' \
           "${MOCK_RUNNER_PREFIX:?}" "$MOCK_RUNNER_PREFIX"
         ;;
       changed) printf '[Service]\nEnvironment=TMPDIR=/scratch/unrelated/1\n' ;;
+      without-restart-policy)
+        printf '[Service]\nEnvironment=TMPDIR=/scratch/%s/1\nEnvironment=TMP=/scratch/%s/1\n' \
+          "${MOCK_RUNNER_PREFIX:?}" "$MOCK_RUNNER_PREFIX"
+        ;;
       *) exit 1 ;;
     esac
     ;;
@@ -1184,8 +1195,8 @@ test_active_service_drop_in_drift_is_rejected() {
   )"
   status=$?
   set -e
-  [ "$status" -ne 0 ] || fail "active service unexpectedly accepted $drop_in_state scratch drop-in"
-  assert_contains "$output" 'active and its scratch drop-in needs repair'
+  [ "$status" -ne 0 ] || fail "active service unexpectedly accepted $drop_in_state Little-CI drop-in"
+  assert_contains "$output" 'active and its Little-CI drop-in needs repair'
   assert_file_not_contains "$sandbox_dir/command.log" 'sudo install -d'
   assert_file_not_contains "$sandbox_dir/command.log" 'sudo tee'
   assert_file_not_contains "$sandbox_dir/command.log" 'sudo ./svc.sh start'
@@ -1275,6 +1286,11 @@ test_inactive_service_repairs_scratch_drop_in_then_starts() {
   assert_status 0 "$status"
   assert_file_contains "$sandbox_dir/command.log" "sudo tee /etc/systemd/system/$service_name.d/zz-little-ci-scratch.conf"
   assert_file_contains "$sandbox_dir/drop-in.conf" "Environment=TMPDIR=/scratch/$runner_prefix/1"
+  assert_file_contains "$sandbox_dir/drop-in.conf" 'OOMPolicy=continue'
+  assert_file_contains "$sandbox_dir/drop-in.conf" 'Restart=on-failure'
+  assert_file_contains "$sandbox_dir/drop-in.conf" 'RestartSec=30'
+  assert_file_contains "$sandbox_dir/drop-in.conf" 'StartLimitIntervalSec=600'
+  assert_file_contains "$sandbox_dir/drop-in.conf" 'StartLimitBurst=5'
   assert_file_contains "$sandbox_dir/command.log" 'sudo systemctl daemon-reload'
   assert_file_contains "$sandbox_dir/command.log" 'sudo ./svc.sh start'
   assert_file_order "$sandbox_dir/command.log" 'sudo tee' 'sudo systemctl daemon-reload'
@@ -1598,6 +1614,58 @@ test_config_file_rejects_persisted_tokens_without_leaking_value() {
   case "$provision_output" in
     *do-not-print-this-secret*) fail 'secret value leaked from provisioning error output' ;;
   esac
+}
+
+test_both_installers_write_the_same_service_drop_in() {
+  new_sandbox
+  local generic_drop_in orbstack_drop_in
+  generic_drop_in="$(grep -F 'desired_drop_in="$(printf' "$sandbox_dir/repo/install-runners.sh" | tr -d "'\"" | sed 's/^ *//')"
+  orbstack_drop_in="$(grep -F 'desired_drop_in="$(printf' "$sandbox_dir/repo/install-runners-orb.sh" | tr -d "'\"" | sed 's/^ *//')"
+  [ -n "$generic_drop_in" ] || fail 'install-runners.sh no longer builds desired_drop_in on one line'
+  [ -n "$orbstack_drop_in" ] || fail 'install-runners-orb.sh no longer builds desired_drop_in on one line'
+  [ "$generic_drop_in" = "$orbstack_drop_in" ] || fail "the two installers write different service drop-ins:
+$generic_drop_in
+$orbstack_drop_in"
+  assert_contains "$generic_drop_in" 'OOMPolicy=continue'
+  assert_contains "$generic_drop_in" 'Restart=on-failure'
+}
+
+test_doctor_checks_runner_service_restart_policy() {
+  local restart_policy_status="$1"
+  new_sandbox
+  install_uname_mock arm64
+  install_gh_mock
+  install_orbctl_machine_mock
+
+  local output status
+  set +e
+  output="$(
+    cd "$sandbox_dir/repo" &&
+      PATH="$sandbox_dir/bin:$PATH" \
+      MOCK_COMMAND_LOG="$sandbox_dir/command.log" \
+      MOCK_ORBCTL_STDIN_LOG="$sandbox_dir/guest-scripts.log" \
+      MOCK_RUNNER_SERVICE=actions.runner.acme-widget.little-ci-acme-widget-studio-1.service \
+      MOCK_RESTART_POLICY_STATUS="$restart_policy_status" \
+      MOCK_ORB_INFO='{"record":{"name":"little-ci-acme-widget-studio","state":"running","image":{"distro":"ubuntu","version":"noble","arch":"arm64"},"config":{"isolated":true,"isolate_network":true,"forward_ssh_agent":false,"default_username":"deploy","cpu_limit":2,"memory_limit_mib":4096,"disk_limit_bytes":51539607552}}}' \
+      MOCK_ORB_IDENTITY=$'machine=little-ci-acme-widget-studio\nscope=repository\ntarget=acme/widget\nprefix=little-ci-acme-widget-studio\nuser=deploy\nhome=/home/deploy' \
+      MOCK_GH_RESPONSE='[{"runners":[{"id":41,"name":"little-ci-acme-widget-studio-1","status":"online","labels":[{"name":"little-ci"},{"name":"little-ci-acme-widget-studio"}]}]}]' \
+      GITHUB_SCOPE=repository \
+      GITHUB_URL=https://github.com/acme/widget \
+      FLEET_ID=studio \
+      ./doctor.sh 2>&1
+  )"
+  status=$?
+  set -e
+  for required_line in 'OOMPolicy=continue' 'Restart=on-failure' 'RestartSec=30' 'StartLimitIntervalSec=600' 'StartLimitBurst=5'; do
+    assert_file_contains "$sandbox_dir/guest-scripts.log" "grep -Fqx -- \"$required_line\""
+  done
+  if [ "$restart_policy_status" -eq 0 ]; then
+    assert_contains "$output" 'PASS: little-ci-acme-widget-studio-1 service restarts after a failure'
+  else
+    [ "$status" -ne 0 ] || fail 'doctor unexpectedly accepted a runner service without a restart policy'
+    assert_contains "$output" 'FAIL: little-ci-acme-widget-studio-1 service has no restart policy'
+    assert_contains "$output" 'rerun install-runners-orb.sh'
+  fi
 }
 
 test_doctor_reports_missing_configured_runner_label() {
@@ -3341,6 +3409,8 @@ run_case 'existing runner metadata accepts GitHub UTF-8 BOM' test_existing_runne
 run_case 'existing service receives exact fleet scratch drop-in' test_existing_service_gets_exact_fleet_scratch_drop_in
 run_case 'active service rejects missing scratch drop-in' test_active_service_drop_in_drift_is_rejected missing
 run_case 'active service rejects changed scratch drop-in' test_active_service_drop_in_drift_is_rejected changed
+run_case 'active service rejects drop-in without restart policy' test_active_service_drop_in_drift_is_rejected without-restart-policy
+run_case 'both installers write the same service drop-in' test_both_installers_write_the_same_service_drop_in
 run_case 'service drop-in directory symlink is rejected before write' test_service_drop_in_symlink_is_rejected_before_write dir
 run_case 'service drop-in file symlink is rejected before write' test_service_drop_in_symlink_is_rejected_before_write file
 run_case 'inactive service repairs scratch drop-in before start' test_inactive_service_repairs_scratch_drop_in_then_starts
@@ -3352,6 +3422,8 @@ run_case 'commented fstab swap entry is ignored' test_commented_fstab_swap_entry
 run_case 'existing unowned fleet swapfile is rejected' test_existing_unowned_fleet_swapfile_is_rejected
 run_case 'legacy swapoff failure preserves file and fstab' test_legacy_swapoff_failure_preserves_file_and_fstab
 run_case 'config.env rejects persisted tokens without leaking them' test_config_file_rejects_persisted_tokens_without_leaking_value
+run_case 'doctor passes a runner service with a restart policy' test_doctor_checks_runner_service_restart_policy 0
+run_case 'doctor fails a runner service without a restart policy' test_doctor_checks_runner_service_restart_policy 1
 run_case 'doctor reports missing configured runner label' test_doctor_reports_missing_configured_runner_label
 run_case 'doctor requires exact runner-name and arm64 labels' test_doctor_requires_exact_runner_name_and_arm64_labels
 run_case 'doctor always requires stable little-ci label' test_doctor_always_requires_stable_little_ci_label
