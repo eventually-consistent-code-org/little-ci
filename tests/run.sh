@@ -189,6 +189,11 @@ case "${1:-}" in
       printf '%s' "${MOCK_CONFIGURED_MOUNTS:-}"
       exit 0
     fi
+    if [ "${2:-}" = get ] && [[ "${3:-}" == machine.*.disk_bytes ]]; then
+      [ "${MOCK_DISK_BYTES_STATUS:-0}" -eq 0 ] || exit "$MOCK_DISK_BYTES_STATUS"
+      printf '%s\n' "${MOCK_CONFIGURED_DISK_BYTES:-0}"
+      exit 0
+    fi
     exit "${MOCK_ORBCTL_STATUS:-0}"
     ;;
   run)
@@ -972,6 +977,58 @@ test_compatible_orbstack_machine_reaches_start() {
   set -e
   assert_status 76 "$status"
   assert_file_contains "$sandbox_dir/command.log" 'orbctl start little-ci-acme-widget-studio'
+}
+
+run_orbstack_provision_without_reported_disk_limit() {
+  new_sandbox
+  install_uname_mock arm64
+  install_orbctl_machine_mock
+  set +e
+  output="$(
+    cd "$sandbox_dir/repo" &&
+      PATH="$sandbox_dir/bin:$PATH" \
+      MOCK_COMMAND_LOG="$sandbox_dir/command.log" \
+      MOCK_MACHINE_EXISTS=1 \
+      MOCK_MACHINE_NAME=little-ci-acme-widget-studio \
+      MOCK_START_STATUS=76 \
+      MOCK_ORB_INFO='{"record":{"name":"little-ci-acme-widget-studio","image":{"distro":"ubuntu","version":"noble","arch":"arm64"},"config":{"isolated":true,"isolate_network":true,"forward_ssh_agent":false,"default_username":"deploy","cpu_limit":2,"memory_limit_mib":4096}}}' \
+      GITHUB_URL=https://github.com/acme/widget \
+      FLEET_ID=studio \
+      "$@" \
+      ./provision-orbstack.sh 2>&1
+  )"
+  status=$?
+  set -e
+}
+
+test_unreported_disk_limit_reads_machine_config() {
+  local output status
+  run_orbstack_provision_without_reported_disk_limit env MOCK_CONFIGURED_DISK_BYTES=51539607552
+  assert_status 76 "$status"
+  assert_file_contains "$sandbox_dir/command.log" 'orbctl config get machine.little-ci-acme-widget-studio.disk_bytes'
+  assert_file_order "$sandbox_dir/command.log" 'machine.little-ci-acme-widget-studio.disk_bytes' 'orbctl start little-ci-acme-widget-studio'
+  case "$output" in *Traceback*|*KeyError*) fail 'validator crashed on a machine without disk_limit_bytes' ;; esac
+}
+
+test_unreported_disk_limit_still_checks_resources() {
+  local output status
+  run_orbstack_provision_without_reported_disk_limit env MOCK_CONFIGURED_DISK_BYTES=0
+  [ "$status" -ne 0 ] || fail 'machine without a disk limit unexpectedly matched ORB_DISK'
+  assert_contains "$output" 'disk=0B; expected'
+  assert_file_not_contains "$sandbox_dir/command.log" 'orbctl start little-ci-acme-widget-studio'
+}
+
+test_unreadable_disk_limit_blocks_start() {
+  local output status
+  run_orbstack_provision_without_reported_disk_limit env MOCK_DISK_BYTES_STATUS=3
+  [ "$status" -ne 0 ] || fail 'unreadable disk limit unexpectedly accepted'
+  assert_contains "$output" 'could not read the disk limit'
+  assert_file_not_contains "$sandbox_dir/command.log" 'orbctl start little-ci-acme-widget-studio'
+
+  run_orbstack_provision_without_reported_disk_limit env MOCK_CONFIGURED_DISK_BYTES=unlimited
+  [ "$status" -ne 0 ] || fail 'non-numeric disk limit unexpectedly accepted'
+  assert_contains "$output" "reports an unreadable disk limit: 'unlimited'"
+  assert_file_not_contains "$sandbox_dir/command.log" 'orbctl start little-ci-acme-widget-studio'
 }
 
 test_existing_orbstack_identity_mismatch_blocks_package_mutation() {
@@ -3402,6 +3459,9 @@ run_case 'generic install rejects mismatched non-root account before token' test
 run_case 'new OrbStack machine uses secure Apple Silicon defaults' test_orbstack_creation_uses_secure_arm_defaults
 run_case 'existing OrbStack machine is rejected before start when incompatible' test_existing_orbstack_machine_is_validated_before_start
 run_case 'compatible existing OrbStack machine reaches start' test_compatible_orbstack_machine_reaches_start
+run_case 'unreported disk limit is read from machine config' test_unreported_disk_limit_reads_machine_config
+run_case 'unreported disk limit is still checked against ORB_DISK' test_unreported_disk_limit_still_checks_resources
+run_case 'unreadable disk limit blocks start' test_unreadable_disk_limit_blocks_start
 run_case 'existing OrbStack identity mismatch blocks package mutation' test_existing_orbstack_identity_mismatch_blocks_package_mutation
 run_case 'new OrbStack machine installs needrestart runner policy' test_new_orbstack_machine_installs_needrestart_runner_policy
 run_case 'OrbStack guests skip Linux swapfile commands' test_orbstack_guest_skips_swapfile_commands

@@ -76,7 +76,7 @@ values = (
     config["default_username"],
     config["cpu_limit"],
     config["memory_limit_mib"],
-    config["disk_limit_bytes"],
+    config.get("disk_limit_bytes", ""),
 )
 def serialize(value):
     if isinstance(value, bool):
@@ -92,6 +92,20 @@ print("|".join(serialize(value) for value in values))
   IFS='|' read -r machine_name machine_distro machine_version machine_architecture \
     machine_isolated machine_network_isolated machine_ssh_agent \
     machine_user machine_cpus machine_memory_mib machine_disk_bytes <<< "$machine_facts"
+
+  # OrbStack 2.2.5 omits disk_limit_bytes from `orbctl info` when the machine
+  # has no disk limit, as 2.2.3 omits empty mounts. The machine config value
+  # is then the authoritative answer; unreadable or non-numeric is a failure.
+  if [ -z "$machine_disk_bytes" ]; then
+    machine_disk_bytes="$(orbctl config get "machine.$ORB_MACHINE.disk_bytes")" || {
+      echo "could not read the disk limit of OrbStack machine '$ORB_MACHINE'" >&2
+      return 1
+    }
+  fi
+  [[ "$machine_disk_bytes" =~ ^[0-9]+$ ]] || {
+    echo "OrbStack machine '$ORB_MACHINE' reports an unreadable disk limit: '$machine_disk_bytes'" >&2
+    return 1
+  }
 
   [ "$machine_name" = "$ORB_MACHINE" ] || {
     echo "OrbStack returned machine '$machine_name', expected '$ORB_MACHINE'" >&2
