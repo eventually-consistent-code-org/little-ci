@@ -15,7 +15,9 @@ orbstack_memory_size_to_mib() {
 
 orbstack_disk_size_to_bytes() {
   local configured_size="$1" size_number
+  # OrbStack records "no disk limit" as disk_bytes 0, so "none" compares equal to it.
   case "$configured_size" in
+    none) printf '0\n'; return 0 ;;
     *GiB) size_number="${configured_size%GiB}" ;;
     *G) size_number="${configured_size%G}" ;;
     *) size_number="$configured_size" ;;

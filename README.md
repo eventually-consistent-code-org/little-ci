@@ -601,7 +601,9 @@ OrbStack settings:
   derived runner prefix, such as `little-ci-owner-repo-mac-studio`.
 - `ORB_CPUS`: guest CPU limit; defaults to `2`.
 - `ORB_MEMORY`: guest memory limit; defaults to `4G`.
-- `ORB_DISK`: guest disk limit; defaults to `48G`.
+- `ORB_DISK`: guest disk limit; defaults to `48G`. `none` creates the machine
+  without a limit and accepts an existing machine that has none (OrbStack reports
+  that as a disk limit of 0).
 
 Linux host settings:
 
