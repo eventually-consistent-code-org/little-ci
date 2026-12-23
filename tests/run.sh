@@ -1031,6 +1031,68 @@ test_unreadable_disk_limit_blocks_start() {
   assert_file_not_contains "$sandbox_dir/command.log" 'orbctl start little-ci-acme-widget-studio'
 }
 
+test_orbstack_creation_without_disk_limit_omits_disk_flag() {
+  new_sandbox
+  install_uname_mock arm64
+  install_orbctl_machine_mock
+
+  local output status
+  set +e
+  output="$(
+    cd "$sandbox_dir/repo" &&
+      PATH="$sandbox_dir/bin:$PATH" \
+      MOCK_COMMAND_LOG="$sandbox_dir/command.log" \
+      MOCK_MACHINE_EXISTS=0 \
+      MOCK_CREATE_STATUS=77 \
+      ORB_DISK=none \
+      GITHUB_URL=https://github.com/acme/widget \
+      FLEET_ID=studio \
+      /bin/bash ./provision-orbstack.sh 2>&1
+  )"
+  status=$?
+  set -e
+  assert_status 77 "$status"
+  assert_file_contains "$sandbox_dir/command.log" 'orbctl create --arch arm64 --cpus 2 --memory 4G --isolated --isolate-network --user deploy ubuntu:24.04 little-ci-acme-widget-studio'
+  assert_file_not_contains "$sandbox_dir/command.log" '--disk'
+}
+
+test_disk_limit_none_matches_machine_without_limit() {
+  local output status
+  run_orbstack_provision_without_reported_disk_limit env MOCK_CONFIGURED_DISK_BYTES=0 ORB_DISK=none ORB_CPUS=2 ORB_MEMORY=4G
+  assert_status 76 "$status"
+  assert_file_contains "$sandbox_dir/command.log" 'orbctl start little-ci-acme-widget-studio'
+
+  run_orbstack_provision_without_reported_disk_limit env MOCK_CONFIGURED_DISK_BYTES=51539607552 ORB_DISK=none ORB_CPUS=2 ORB_MEMORY=4G
+  [ "$status" -ne 0 ] || fail 'ORB_DISK=none unexpectedly matched a machine with a disk limit'
+  assert_contains "$output" 'disk=51539607552B; expected'
+  assert_file_not_contains "$sandbox_dir/command.log" 'orbctl start little-ci-acme-widget-studio'
+}
+
+test_disk_limit_rejects_near_miss_spellings() {
+  local output status value
+  for value in None NONE 0 unlimited; do
+    new_sandbox
+    install_uname_mock arm64
+    install_orbctl_machine_mock
+    set +e
+    output="$(
+      cd "$sandbox_dir/repo" &&
+        PATH="$sandbox_dir/bin:$PATH" \
+        MOCK_COMMAND_LOG="$sandbox_dir/command.log" \
+        MOCK_MACHINE_EXISTS=0 \
+        ORB_DISK="$value" \
+        GITHUB_URL=https://github.com/acme/widget \
+        FLEET_ID=studio \
+        ./provision-orbstack.sh 2>&1
+    )"
+    status=$?
+    set -e
+    [ "$status" -ne 0 ] || fail "ORB_DISK=$value unexpectedly accepted"
+    assert_contains "$output" 'or be none for no disk limit'
+    assert_file_not_contains "$sandbox_dir/command.log" 'orbctl create'
+  done
+}
+
 test_existing_orbstack_identity_mismatch_blocks_package_mutation() {
   new_sandbox
   install_uname_mock arm64
@@ -3462,6 +3524,9 @@ run_case 'compatible existing OrbStack machine reaches start' test_compatible_or
 run_case 'unreported disk limit is read from machine config' test_unreported_disk_limit_reads_machine_config
 run_case 'unreported disk limit is still checked against ORB_DISK' test_unreported_disk_limit_still_checks_resources
 run_case 'unreadable disk limit blocks start' test_unreadable_disk_limit_blocks_start
+run_case 'machine created with ORB_DISK=none gets no disk flag' test_orbstack_creation_without_disk_limit_omits_disk_flag
+run_case 'ORB_DISK=none matches only a machine without a disk limit' test_disk_limit_none_matches_machine_without_limit
+run_case 'ORB_DISK rejects near-miss spellings of none' test_disk_limit_rejects_near_miss_spellings
 run_case 'existing OrbStack identity mismatch blocks package mutation' test_existing_orbstack_identity_mismatch_blocks_package_mutation
 run_case 'new OrbStack machine installs needrestart runner policy' test_new_orbstack_machine_installs_needrestart_runner_policy
 run_case 'OrbStack guests skip Linux swapfile commands' test_orbstack_guest_skips_swapfile_commands

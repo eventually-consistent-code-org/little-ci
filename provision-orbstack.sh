@@ -51,7 +51,7 @@ validate_config() {
   orbstack_memory_size_to_mib "$ORB_MEMORY" >/dev/null || \
     fail "ORB_MEMORY must be positive MiB or use an M, MiB, G, or GiB suffix"
   orbstack_disk_size_to_bytes "$ORB_DISK" >/dev/null || \
-    fail "ORB_DISK must be positive GiB or use a G or GiB suffix"
+    fail "ORB_DISK must be positive GiB, use a G or GiB suffix, or be none for no disk limit"
 }
 
 initialize_guest_runtime_paths() {
@@ -156,11 +156,13 @@ main() {
     orbctl start "$ORB_MACHINE" >/dev/null
   else
     echo "== creating isolated Ubuntu 24.04 arm64 machine $ORB_MACHINE for $RUNNER_COUNT runner(s) ($ORB_CPUS CPU, $ORB_MEMORY memory, $ORB_DISK disk) =="
+    disk_arguments=(--disk "$ORB_DISK")
+    [ "$ORB_DISK" != none ] || disk_arguments=()
     orbctl create \
       --arch arm64 \
       --cpus "$ORB_CPUS" \
       --memory "$ORB_MEMORY" \
-      --disk "$ORB_DISK" \
+      ${disk_arguments[@]+"${disk_arguments[@]}"} \
       --isolated \
       --isolate-network \
       --user "$RUNNER_USER" \
